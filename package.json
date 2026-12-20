@@ -9,7 +9,16 @@
 	},
 	"homepage": "https://vanbornlabs.com/",
 	"keywords": [
-		"n8n-community-node-package"
+		"n8n-community-node-package",
+		"n8n",
+		"van-born-labs",
+		"x402",
+		"ai-agent",
+		"mcp",
+		"stripe-mpp",
+		"prepaid-credits",
+		"seo",
+		"api"
 	],
 	"engines": {
 		"node": ">=20"
