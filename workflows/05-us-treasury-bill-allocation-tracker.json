@@ -1,0 +1,279 @@
+{
+  "name": "US Treasury Bill Allocation Tracker",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "9b47acfb-c9bf-5dbe-a015-dd78a7027ead",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 18 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "f98691e5-d8ff-5b32-b423-416729806ad6",
+      "name": "Scheduled run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One item per auction settlement. booked_debit_cents is what your ledger recorded for each lot.\nconst auctions = [\n  { auction_date: '2026-12-17', term: '4-Week', issue_date: '2026-12-22', maturity_date: '2027-01-19', settlement_basis: 'primary_auction', tolerance_cents: 1,\n    allocations: [ { lot_id: 'A1', face_usd: 100000, booked_debit_cents: 9968000 } ] }\n];\nreturn auctions.map(a => ({ json: { request: a } }));\n"
+      },
+      "id": "0939881b-5d5d-522e-88d7-7d83cbd7a184",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/treasury/us-bill-allocation-reconcile",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-05-us-treasury-bill-allocation-tracker-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "e7f4f10e-af88-5614-9bcf-ba6b40bd8138",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $input.item.json;\nconst status = r.statusCode;\nconst body = r.body ?? {};\nif (status !== 200 || body.ok !== true) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return { json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } };\n}\n\nconst lots = Array.isArray(body.allocations) ? body.allocations : [];\nif (!lots.length) {\n  return { json: { ok: false, alert: true, statusCode: status, summary: 'Response has no allocation lots, nothing was reconciled.', details: body } };\n}\nconst exceptions = Number(body.exceptions ?? lots.filter(l => l.result !== 'within_tolerance').length);\nconst alert = exceptions > 0;\nreturn { json: { ok: true, alert, statusCode: status, auction_date: body.auction_date, term: body.term, price_per_100: body.price_per_100, exceptions, lots_with_exceptions: lots.filter(l => l.result !== 'within_tolerance').map(l => ({ lot_id: l.lot_id, result: l.result, variance_usd: (Number(l.variance_cents ?? 0) / 100).toFixed(2) })), summary: alert ? exceptions + ' allocation lot(s) differ from the auction settlement beyond tolerance.' : 'All allocation lots reconcile with the auction result.', details: body } };\n"
+      },
+      "id": "7575d292-9677-5204-acef-a6614bd98950",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "82d5eb52-f93f-5a0b-9d01-0cb5bec7371b",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5abed7ab-9518-53b9-9ec7-8145887ffab2",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "04ebd352-21b0-5dfc-a90c-0b8d52d8fc28",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "a0b3f5c8-5f54-54c2-b11a-3b498db1f63b",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## US Treasury Bill Allocation Tracker\nReconciles booked settlement debits for Treasury bill auction allocations against the official auction results for the auction date and term.\n\n1. Edit **Input data** with your lots.\n2. Connect the Van Born Labs credential.\n3. Optional weekday 18:30 UTC schedule.\n\n**Cost** $0.09 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "9b26e174-98ad-5936-b117-603f1b9fa2db",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

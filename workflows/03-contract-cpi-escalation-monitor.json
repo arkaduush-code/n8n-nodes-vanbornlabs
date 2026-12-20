@@ -1,0 +1,279 @@
+{
+  "name": "Contract CPI Escalation Monitor",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "110e8e93-5b21-5454-83bb-15503dbcb075",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 1 * *"
+            }
+          ]
+        }
+      },
+      "id": "7e2bf59f-b8bf-512c-bd4f-1df7f41c3d9f",
+      "name": "Scheduled run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One item per contract. Amounts are in cents, shares and rates in basis points.\nconst contracts = [\n  { contract_id: 'LEASE-SAMPLE-1', series: 'CUUR0000SA0', base_month: '2025-11', reset_month: '2026-11', base_cents: 1000000, indexed_share_bps: 10000, floor_bps: 0, cap_bps: 300, billed_cents: 1037000, tolerance_cents: 1 }\n];\nreturn contracts.map(c => { const { contract_id, ...request } = c; return { json: { contract_id, request } }; });\n"
+      },
+      "id": "21d7eab1-f93f-534b-95ae-72172b8a6779",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/contracts/us-cpi-escalation-audit",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-03-contract-cpi-escalation-monitor-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "2056bc04-0611-5f4b-8ee7-7bf4a82ee2c6",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $input.item.json;\nconst status = r.statusCode;\nconst body = r.body ?? {};\nif (status !== 200 || body.ok !== true) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return { json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } };\n}\n\nconst contract_id = $('Input data').item.json.contract_id;\nconst alert = body.result !== 'within_tolerance';\nreturn { json: { ok: true, alert, contract_id, statusCode: status, result: body.result, expected_usd: (Number(body.expected_cents ?? 0) / 100).toFixed(2), variance_usd: (Number(body.variance_cents ?? 0) / 100).toFixed(2), bound: body.bound, summary: alert ? 'Contract ' + contract_id + ': billed escalation is ' + body.result + ' versus the CPI indexed amount.' : 'Contract ' + contract_id + ': billed escalation matches the CPI indexed amount.', details: body } };\n"
+      },
+      "id": "b396a39c-0419-5b6f-9bb1-e3f82788c87f",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7ed5854f-2f7a-561d-bf05-1941bd12b1ef",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "03fe7397-7f95-59ca-bc5a-20ea98db7c0a",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "690ce60e-419e-5e21-9b98-c8734894cc6d",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "4e31e750-c4ae-582a-b05a-f48e395b7171",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Contract CPI Escalation Monitor\nRecomputes the CPI-U escalation owed on each contract (base and reset months, indexed share, floor and cap) and compares it with the amount billed.\n\n1. Edit **Input data**, one entry per contract.\n2. Connect the Van Born Labs credential.\n3. Runs monthly on day 1 at 07:00 UTC when activated.\n\n**Cost** $0.05 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "f812b1de-ef16-54f2-890a-c7deed88b313",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

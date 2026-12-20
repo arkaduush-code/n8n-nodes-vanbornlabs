@@ -1,0 +1,279 @@
+{
+  "name": "Medication Shortage Watch for Pharmacies",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "314aaa79-c7dd-5905-af63-710fce8fd807",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "7b636556-9879-56a3-9c94-c3284500a0cb",
+      "name": "Scheduled run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// since: YYYY-MM-DD, at most 365 days ago. Add filters as needed.\nconst days_back = 7;\nconst since = new Date(Date.now() - days_back * 86400000).toISOString().slice(0, 10);\nconst filters = {\n  since,\n  statuses: ['current'],\n  // generic_names: ['amoxicillin'],\n  // ndc: ['0000-0000-00'],\n  limit: 50\n};\nreturn [{ json: { request: filters } }];\n"
+      },
+      "id": "8e2293cd-67ba-5d92-b12e-b867d7f87782",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/health/medication-shortage-watch",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-10-medication-shortage-watch-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "9e0d55d9-0032-58a0-ba7a-0fdd6efc31c9",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nconst status = r.statusCode;\nconst raw = r.body ?? {};\nconst body = raw.data && typeof raw.data === 'object' ? { ...raw, ...raw.data } : raw;\nif (status !== 200 || body.ok === false) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return [{ json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } }];\n}\n\nconst events = Array.isArray(body.events) ? body.events : (Array.isArray(body.changes) ? body.changes : (Array.isArray(body.results) ? body.results : (Array.isArray(body.items) ? body.items : [])));\nconst matched = Number(body.total_matched ?? body.returned ?? events.length);\nconst alert = events.length > 0 || matched > 0;\nreturn [{ json: { ok: true, alert, statusCode: status, changes_found: events.length, changes: events.slice(0, 50).map(e => ({ drug: e.generic_name ?? e.drug ?? e.name ?? null, status: e.status ?? null, change_type: e.change_type ?? null, date: e.update_date ?? e.release_date ?? null })), next_cursor: body.next_cursor ?? body.cursor ?? null, summary: alert ? events.length + ' medication shortage update(s) found.' : 'No medication shortage updates in this window.', details: body } }];\n"
+      },
+      "id": "ab345993-7643-5395-bd0d-9941c41e6f13",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1dafbd9f-575f-56bf-8468-af1ed44e980b",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "251e767d-94f1-5622-a3bf-4756250e5be3",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "2aff2d18-03b9-5fcc-9715-dab84d0eec10",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "10af9d98-41e5-52bd-ad59-34c04d6dfe24",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Medication Shortage Watch for Pharmacies\nPulls FDA drug shortage updates from the last few days, optionally filtered by generic name, NDC, RxCUI, therapeutic category or status, and routes new updates to **Attention summary**.\n\n1. Edit **Input data** filters.\n2. Connect the Van Born Labs credential.\n3. Optional daily 08:00 UTC schedule.\n\n**Cost** $0.01 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "4094cf5e-e231-57e5-8a78-b277a4ec40de",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

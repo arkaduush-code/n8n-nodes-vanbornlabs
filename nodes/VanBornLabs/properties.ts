@@ -4,6 +4,16 @@ import { endpoints } from './endpoints.generated';
 import type { Field } from './types';
 
 const acronyms = new Set([
+	'cpi',
+	'fx',
+	'uk',
+	'hmrc',
+	'us',
+	'sba',
+	'ein',
+	'nadac',
+	'mpp',
+	'ndc',
 	'id',
 	'url',
 	'urls',
@@ -49,10 +59,17 @@ function input(field: Field, path: string): INodeProperties {
 		case 'integer':
 		case 'number': {
 			const { initial, ...typeOptions } = numericOptions(path, field);
+			if (typeOptions.minValue === undefined && field.minimum !== undefined)
+				typeOptions.minValue = field.minimum;
+			if (typeOptions.maxValue === undefined && field.maximum !== undefined)
+				typeOptions.maxValue = field.maximum;
 			return {
 				...base,
 				type: 'number',
-				default: initial,
+				default:
+					initial === 0 && field.minimum !== undefined && field.minimum > 0
+						? field.minimum
+						: initial,
 				typeOptions:
 					field.type === 'integer' ? { ...typeOptions, numberPrecision: 0 } : typeOptions,
 			};
@@ -69,6 +86,8 @@ function input(field: Field, path: string): INodeProperties {
 				default: '',
 				typeOptions: /text|html|base64/i.test(field.name) ? { rows: 4 } : {},
 			};
+		default:
+			return { ...base, type: 'string', default: '' };
 	}
 }
 
@@ -107,11 +126,11 @@ for (const resource of resources) {
 	});
 	for (const e of operations) {
 		const displayOptions = { show: { resource: [resource], operation: [e.id] } };
-		for (const field of e.fields.filter((f) => f.required)) {
+		for (const field of e.fields.filter((f) => f.required && !e.exclusive?.includes(f.name))) {
 			properties.push({ ...input(field, e.path), displayOptions });
 		}
 		// Keep unset optionals out of requests. In particular, false and 0 are real inputs.
-		const optional = e.fields.filter((f) => !f.required);
+		const optional = e.fields.filter((f) => !f.required || e.exclusive?.includes(f.name));
 		if (optional.length) {
 			properties.push({
 				displayName: e.fields.some((f) => f.required) ? 'Additional Fields' : 'Input Fields',

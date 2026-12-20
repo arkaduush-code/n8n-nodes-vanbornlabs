@@ -1,0 +1,248 @@
+{
+  "name": "Federal SBA Bid Size Triage",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "6be3792f-24e7-5fa7-9f40-75753e70d718",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Replace with your company figures and the bids you want to triage.\nconst profile = {\n  rule_date: '2026-12-17',\n  affiliate_basis: 'consolidated',\n  avg_receipts_usd: '32600000',\n  avg_employees: '168.25',\n  bids: [\n    { bid_id: 'A', naics: '541511', solicitation_metric: 'receipts_usd', solicitation_limit: 34000000 },\n    { bid_id: 'B', naics: '541330', solicitation_metric: 'receipts_usd', solicitation_limit: 25500000 }\n  ]\n};\nreturn [{ json: { request: profile } }];\n"
+      },
+      "id": "fdeb16ce-b436-5179-932b-c2364d6f358b",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/procurement/us-sba-size-triage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-02-federal-sba-bid-size-triage-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "4b911b2c-ce56-5838-a077-d37ac2f8f518",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nconst status = r.statusCode;\nconst body = r.body ?? {};\nif (status !== 200 || body.ok !== true) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return [{ json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } }];\n}\n\nconst bids = Array.isArray(body.bids) ? body.bids : [];\nconst review = bids.filter(b => b.status !== 'within_limit');\nconst alert = bids.length === 0 || review.length > 0 || Number(body.review_count ?? 0) > 0 || Number(body.above_limit_count ?? 0) > 0;\nreturn [{ json: { ok: true, alert, statusCode: status, rule_date: body.rule_date, bids_checked: bids.length, bids_needing_review: review.map(b => ({ bid_id: b.bid_id, naics: b.naics, status: b.status, reason: b.reason ?? null })), summary: alert ? review.length + ' of ' + bids.length + ' bids need a size review.' : 'All ' + bids.length + ' bids are within the SBA size standard.', result: body } }];\n"
+      },
+      "id": "f08b8bc1-db34-5f6f-8a0c-f8fd020d4a0f",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c71f2981-f4ba-5ef1-a51f-fe9203ec83c2",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8c897c7d-1b39-5d64-912f-66b2e07d9624",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "2f495d68-e3c5-5718-89dd-879625c7baaa",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "848afd74-1110-5a7c-8abf-00092a264056",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Federal SBA Bid Size Triage\nChecks whether your concern (plus affiliates) qualifies as small under the SBA size standard for each bid NAICS code and solicitation limit.\n\n1. Edit **Input data** with your receipts, employees and bids.\n2. Connect the Van Born Labs credential.\n3. Run manually. Bids that are not clearly small go to **Attention summary**.\n\n**Cost** $0.12 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "2b00347c-e705-511c-915b-abadb346aaab",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

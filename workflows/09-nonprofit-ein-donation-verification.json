@@ -1,0 +1,248 @@
+{
+  "name": "Nonprofit EIN Donation Verification",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "fb63c766-6fc4-54b8-b5ee-5fdefc84bdde",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// 1 to 25 EINs per call, as 12-3456789 or 123456789.\nconst eins = ['01-0018922'];\nreturn [{ json: { request: { eins } } }];\n"
+      },
+      "id": "b29a8188-efcb-5e7c-88bf-7652192d3c03",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/kyb/us/nonprofit-ein-verify",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-09-nonprofit-ein-donation-verification-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "09b4f00d-0e08-5864-bd20-0ed7877416a2",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nconst status = r.statusCode;\nconst raw = r.body ?? {};\nconst body = raw.data && typeof raw.data === 'object' ? { ...raw, ...raw.data } : raw;\nif (status !== 200 || body.ok === false) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return [{ json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } }];\n}\n\nconst rows = Array.isArray(body.results) ? body.results : (Array.isArray(body.eins) ? body.eins : (Array.isArray(body.organizations) ? body.organizations : []));\nconst st = x => x.exemption?.status ?? x.status;\nconst bad = rows.filter(x => !['exempt', 'reinstated'].includes(st(x)) || x.found === false || x.review_required === true);\nconst alert = rows.length === 0 || bad.length > 0;\nreturn [{ json: { ok: true, alert, statusCode: status, checked: rows.length, verified: rows.filter(x => !bad.includes(x)).map(x => ({ ein: x.ein, name: x.legal_name ?? null, subsection: x.exemption?.subsection ?? null, pub78_listed: x.deductibility?.pub78_listed ?? null })), needs_review: bad.map(x => ({ ein: x.ein, status: st(x) })), summary: alert ? bad.length + ' of ' + rows.length + ' EINs are not confirmed exempt.' : 'All ' + rows.length + ' EINs are confirmed exempt.', details: body } }];\n"
+      },
+      "id": "4348b0bf-6443-5be1-9af1-5359b65cb184",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6522ea8e-615d-5f49-80ac-f8ef2a7e7bef",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e5811de8-56d8-5f90-9068-af34f6c39b29",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "0e467d8d-3238-52e3-b6c2-41169f1bd388",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "b817a7dd-554c-5a5b-811a-5dba6afc7525",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Nonprofit EIN Donation Verification\nVerifies up to 25 nonprofit EINs per call against IRS exempt organization records before donations, grants or matching gifts go out.\n\n1. Edit **Input data** with your EINs.\n2. Connect the Van Born Labs credential.\n3. Run manually.\n\n**Cost** $0.005 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "1b633000-1cff-5328-acb8-eca2cdd5e885",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

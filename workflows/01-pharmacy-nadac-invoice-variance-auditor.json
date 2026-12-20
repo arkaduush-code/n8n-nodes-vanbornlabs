@@ -1,0 +1,279 @@
+{
+  "name": "Pharmaceutical NADAC Invoice Variance Auditor",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "f89abc5a-304e-5f61-9291-e25ca1b8de98",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "bd08e051-d69a-5f1a-b097-56e0f6df2f52",
+      "name": "Scheduled run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Replace the sample invoice lines with your wholesaler invoice. ndc11 is the 11 digit NDC without dashes.\nconst invoice = {\n  invoice_id: 'INV-SAMPLE-001',\n  reference_week: '2026-12-16', // NADAC As of Date, YYYY-MM-DD\n  threshold_bps: 500,           // flag lines more than 5.00% above NADAC\n  lines: [\n    { line_id: 'L1', ndc11: '24385005452', pricing_unit: 'EA', units: '1000', net_cents: 33000 }\n  ]\n};\nconst { invoice_id, ...request } = invoice;\nreturn [{ json: { invoice_id, request } }];\n"
+      },
+      "id": "fc566a4f-5174-51eb-86f6-f583d8ca4ae9",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/procurement/us-nadac-invoice-variance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-01-pharmacy-nadac-invoice-variance-auditor-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6e31e012-5793-5601-910d-b79d479213d1",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nconst status = r.statusCode;\nconst body = r.body ?? {};\nif (status !== 200 || body.ok !== true) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return [{ json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } }];\n}\n\nconst invoice_id = $('Input data').first().json.invoice_id;\nconst rows = Array.isArray(body.lines) ? body.lines : [];\nconst flagged = rows.filter(l => l.status === 'above_threshold');\nconst unmatched = rows.filter(l => !['above_threshold', 'within_threshold', 'below_threshold'].includes(l.status));\nif (!rows.length) {\n  return [{ json: { ok: false, alert: true, invoice_id, statusCode: status, summary: 'Invoice ' + invoice_id + ': response has no result lines, nothing was reconciled.', details: body } }];\n}\nconst review = Number(body.review_count ?? flagged.length);\nconst alert = review > 0 || flagged.length > 0 || unmatched.length > 0;\nreturn [{ json: { ok: true, alert, invoice_id, statusCode: status, reference_week: body.reference_week, review_count: review, flagged_excess_usd: (Number(body.flagged_excess_cents ?? 0) / 100).toFixed(2), flagged_lines: flagged.map(l => ({ line_id: l.line_id, ndc11: l.ndc11, variance_usd: (Number(l.variance_cents ?? 0) / 100).toFixed(2) })), unmatched_lines: unmatched.map(l => l.line_id), summary: alert ? 'Invoice ' + invoice_id + ': ' + review + ' line(s) need review against NADAC.' : 'Invoice ' + invoice_id + ' is within the NADAC threshold.', result: body } }];\n"
+      },
+      "id": "f3dee97d-c4b2-5b55-ab63-736de51078f9",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ea2a965e-4937-5cf3-846d-fe3ca6264a5b",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "86c38c00-2dd6-5c06-a05b-42c543609900",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "67b8c0bf-e68f-58ba-a762-2e68113a9aa3",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "423f538a-707f-58dd-abf2-b72e83b4b8a3",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Pharmaceutical NADAC Invoice Variance Auditor\nCompares pharmacy invoice lines against the CMS NADAC (National Average Drug Acquisition Cost) reference for a chosen week and flags lines above your threshold.\n\n1. Edit **Input data** with your invoice lines.\n2. Connect the Van Born Labs credential.\n3. Run manually or keep the Monday 06:00 UTC schedule.\n\n**Cost** $0.15 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "83a2ad35-83dd-580d-a321-c997ae6e3253",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

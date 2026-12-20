@@ -1,0 +1,248 @@
+{
+  "name": "UK HMRC Customs FX Reconciler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "af7e945e-52d9-5b22-861f-aaadeab0afec",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One item per customs entry. Line amounts are in the line currency, the declared value is in pence.\nconst entries = [\n  { entry_id: 'ENTRY-SAMPLE-1', accepted_on: '2026-12-03', policy: 'hmrc_month_start', declared_pence: 1121500, tolerance_pence: 2,\n    lines: [\n      { line_id: 'I1', kind: 'goods', currency: 'USD', amount: '13158.00' },\n      { line_id: 'F1', kind: 'freight', currency: 'EUR', amount: '1440.36' }\n    ] }\n];\nreturn entries.map(e => { const { entry_id, ...request } = e; return { json: { entry_id, request } }; });\n"
+      },
+      "id": "16d22d10-48b2-51cf-8603-9f8cea80b08a",
+      "name": "Input data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/customs/uk-hmrc-fx-reconcile",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-04-uk-hmrc-customs-fx-reconciler-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "fb949a8a-9a17-525a-9fad-b6d5244483c8",
+      "name": "Van Born Labs audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $input.item.json;\nconst status = r.statusCode;\nconst body = r.body ?? {};\nif (status !== 200 || body.ok !== true) {\n  const msg = status === 402 ? 'Credit balance too low. Top up at https://vanbornlabs.com/credits/' : (body.message || body.error?.message || 'Request failed');\n  return { json: { ok: false, alert: true, statusCode: status, summary: 'Van Born Labs call failed with HTTP ' + status + '. ' + msg, details: body } };\n}\n\nconst entry_id = $('Input data').item.json.entry_id;\nconst alert = body.result !== 'within_tolerance';\nreturn { json: { ok: true, alert, entry_id, statusCode: status, result: body.result, expected_gbp: (Number(body.expected_pence ?? 0) / 100).toFixed(2), variance_gbp: (Number(body.variance_pence ?? 0) / 100).toFixed(2), summary: alert ? 'Entry ' + entry_id + ': declared GBP value is ' + body.result + ' versus the HMRC monthly rate conversion.' : 'Entry ' + entry_id + ': declared GBP value reconciles with HMRC monthly rates.', details: body } };\n"
+      },
+      "id": "40e88b23-e78f-5e47-96b3-bbe7ac31dced",
+      "name": "Build report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ce26fb0f-8b55-5d77-bc47-919c96355085",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "68573e68-a90b-5695-a6e7-592f3eba818a",
+      "name": "Needs attention?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'attention' } }));\n"
+      },
+      "id": "b65b0be7-a8f8-5b47-a920-d3f43e2bd5e7",
+      "name": "Attention summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'clean' } }));\n"
+      },
+      "id": "0ef50a4a-2ed6-57b0-8bb2-37bfc281af86",
+      "name": "Clean summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## UK HMRC Customs FX Reconciler\nConverts customs entry lines (goods, freight, insurance) into GBP with the HMRC monthly exchange rates for the acceptance month and reconciles the declared value in pence.\n\n1. Edit **Input data**, one entry per declaration.\n2. Connect the Van Born Labs credential.\n3. Run manually after each entry is accepted.\n\n**Cost** $0.08 per successful call.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "af3f3e70-0933-5ef7-b6d4-7a7f1b034c96",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Input data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input data": {
+      "main": [
+        [
+          {
+            "node": "Van Born Labs audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Van Born Labs audit": {
+      "main": [
+        [
+          {
+            "node": "Build report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report": {
+      "main": [
+        [
+          {
+            "node": "Needs attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs attention?": {
+      "main": [
+        [
+          {
+            "node": "Attention summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

@@ -19,7 +19,10 @@ export function isObject(value: unknown): value is IDataObject {
 	);
 }
 
+const mppPaths = new Set(['/api/mpp/v1/packs', '/api/mpp/v1/health']);
+
 export function validatePath(value: unknown): string {
+	if (typeof value === 'string' && mppPaths.has(value)) return value;
 	if (typeof value !== 'string' || !/^\/v1\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(value)) {
 		throw new InputError(
 			'Enter a /v1/ path using letters, digits, underscores, hyphens and slashes only.',
@@ -72,7 +75,7 @@ function readField(path: string, field: Field, value: unknown): IDataObject[stri
 	const invalid = new InputError(
 		'Invalid ' + field.name + '. Expected ' + field.type + '. ' + field.description,
 	);
-	switch (field.type) {
+	switch (field.type ?? (field.enum ? 'string' : undefined)) {
 		case 'string':
 			if (
 				typeof value !== 'string' ||
@@ -86,7 +89,9 @@ function readField(path: string, field: Field, value: unknown): IDataObject[stri
 			return value;
 		case 'integer':
 		case 'number': {
-			const { minValue, maxValue } = numericOptions(path, field);
+			const options = numericOptions(path, field);
+			const minValue = options.minValue ?? field.minimum;
+			const maxValue = options.maxValue ?? field.maximum;
 			if (
 				typeof value !== 'number' ||
 				!Number.isFinite(value) ||
@@ -118,7 +123,11 @@ function readField(path: string, field: Field, value: unknown): IDataObject[stri
 		}
 		case 'array': {
 			const parsed = parseJson(value, field.name);
-			if (!Array.isArray(parsed) || (field.maxItems && parsed.length > field.maxItems))
+			if (
+				!Array.isArray(parsed) ||
+				(field.minItems && parsed.length < field.minItems) ||
+				(field.maxItems && parsed.length > field.maxItems)
+			)
 				throw invalid;
 			if (
 				field.name === 'services' &&
@@ -129,18 +138,111 @@ function readField(path: string, field: Field, value: unknown): IDataObject[stri
 				throw invalid;
 			const spec = field.items;
 			if (
-				spec &&
+				spec?.type === 'string' &&
 				parsed.some(
 					(item) =>
 						typeof item !== 'string' ||
-						item.length < spec.minLength ||
-						item.length > spec.maxLength,
+						(typeof spec.minLength === 'number' && item.length < spec.minLength) ||
+						(typeof spec.maxLength === 'number' && item.length > spec.maxLength),
 				)
 			)
 				throw invalid;
+			if (spec) {
+				for (const item of parsed) checkSchema(item, spec as IDataObject, field.name, 0);
+				if (
+					field.uniqueItems === true &&
+					new Set(parsed.map((item) => JSON.stringify(item))).size !== parsed.length
+				)
+					throw invalid;
+			}
 			return parsed;
 		}
+		default:
+			throw invalid;
 	}
+}
+
+// Checks a JSON value against the subset of JSON Schema used by the Van Born Labs catalog.
+function checkSchema(value: unknown, schema: IDataObject, name: string, depth: number): void {
+	const invalid = new InputError('Invalid ' + name + '. Check the documented item format.');
+	if (depth > 20) throw invalid;
+	if (Array.isArray(schema.oneOf)) {
+		const passed = schema.oneOf.filter((branch) => {
+			try {
+				checkSchema(value, branch as unknown as IDataObject, name, depth + 1);
+				return true;
+			} catch {
+				return false;
+			}
+		});
+		if (passed.length !== 1) throw invalid;
+	}
+	const type = schema.type;
+	if (
+		type === 'object' ||
+		(type === undefined &&
+			isObject(value) &&
+			(schema.properties !== undefined || Array.isArray(schema.required)))
+	) {
+		if (!isObject(value)) throw invalid;
+		const props = isObject(schema.properties) ? schema.properties : {};
+		if (
+			schema.additionalProperties === false &&
+			Object.keys(value).some((k) => !Object.hasOwn(props, k))
+		)
+			throw invalid;
+		if (Array.isArray(schema.required))
+			for (const key of schema.required)
+				if (typeof key !== 'string' || !Object.hasOwn(value, key)) throw invalid;
+		for (const [key, sub] of Object.entries(props))
+			if (Object.hasOwn(value, key) && isObject(sub))
+				checkSchema(value[key], sub, name + '.' + key, depth + 1);
+	} else if (type === 'array') {
+		if (!Array.isArray(value)) throw invalid;
+		if (typeof schema.minItems === 'number' && value.length < schema.minItems) throw invalid;
+		if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) throw invalid;
+		if (isObject(schema.items))
+			for (const item of value) checkSchema(item, schema.items, name, depth + 1);
+	} else if (type === 'string') {
+		if (typeof value !== 'string') throw invalid;
+		if (typeof schema.minLength === 'number' && value.length < schema.minLength) throw invalid;
+		if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) throw invalid;
+		if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value))
+			throw invalid;
+	} else if (type === 'integer' || type === 'number') {
+		if (typeof value !== 'number' || !Number.isFinite(value)) throw invalid;
+		if (type === 'integer' && !Number.isSafeInteger(value)) throw invalid;
+		if (typeof schema.minimum === 'number' && value < schema.minimum) throw invalid;
+		if (typeof schema.maximum === 'number' && value > schema.maximum) throw invalid;
+		if (typeof schema.multipleOf === 'number' && value % schema.multipleOf !== 0) throw invalid;
+	} else if (type === 'boolean' && typeof value !== 'boolean') throw invalid;
+	if (Array.isArray(schema.enum) && !(schema.enum as unknown[]).includes(value)) throw invalid;
+	if (Object.hasOwn(schema, 'const') && schema.const !== value) throw invalid;
+}
+
+const privateJwkMembers = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
+
+function checkMandate(data: IDataObject): void {
+	const wanted = data.protocol === 'ap2' ? 'ap2' : 'acp';
+	const other = wanted === 'ap2' ? 'acp' : 'ap2';
+	if (!isObject(data[wanted]) || Object.hasOwn(data, other))
+		throw new InputError(
+			'Supply the ' + wanted + ' object for protocol ' + String(data.protocol) + ' only.',
+		);
+	if (!isObject(data.transaction) || !Object.keys(data.transaction).length)
+		throw new InputError('Transaction must be a non-empty object.');
+	if (data.protocol === 'acp_allowance' && typeof data.transaction.checkout_session_id !== 'string')
+		throw new InputError('ACP allowance checks require transaction.checkout_session_id.');
+	const scan = (value: unknown): void => {
+		if (Array.isArray(value)) value.forEach(scan);
+		else if (isObject(value))
+			for (const [key, item] of Object.entries(value)) {
+				if (privateJwkMembers.includes(key))
+					throw new InputError('Only public JWK members are accepted.');
+				scan(item);
+			}
+	};
+	scan(data);
 }
 
 function curatedInputs(endpoint: Endpoint, read: ReadParameter): IDataObject {
@@ -148,7 +250,8 @@ function curatedInputs(endpoint: Endpoint, read: ReadParameter): IDataObject {
 	if (!isObject(inputs)) throw new InputError('Invalid input fields.');
 	const data: IDataObject = {};
 	for (const field of endpoint.fields) {
-		const value = field.required ? read(field.name) : inputs[field.name];
+		const top = field.required && !endpoint.exclusive?.includes(field.name);
+		const value = top ? read(field.name) : inputs[field.name];
 		if (value === undefined || value === null || value === '') {
 			if (field.required) throw new InputError('Missing required field ' + field.name + '.');
 			continue;
@@ -159,6 +262,7 @@ function curatedInputs(endpoint: Endpoint, read: ReadParameter): IDataObject {
 	if (group && group.filter((name) => Object.hasOwn(data, name)).length !== 1) {
 		throw new InputError('Supply exactly one of ' + group.join(', ') + '.');
 	}
+	if (endpoint.path === '/v1/guard/payment-mandate-verify') checkMandate(data);
 	return data;
 }
 
@@ -195,6 +299,8 @@ export function buildRequest(read: ReadParameter): IHttpRequestOptions {
 		if (verb !== 'GET' && verb !== 'POST') throw new InputError('Choose GET or POST.');
 		method = verb;
 		qs = queryParameters(read('query', {}));
+		if (mppPaths.has(path) && method !== 'GET')
+			throw new InputError('Stripe MPP pack and health paths are read-only. Choose GET.');
 		if (method === 'POST') {
 			const parsed = parseJson(read('body', '{}'), 'JSON Body');
 			if (!isObject(parsed)) throw new InputError('JSON Body must be an object.');
@@ -209,10 +315,11 @@ export function buildRequest(read: ReadParameter): IHttpRequestOptions {
 		if (method === 'GET') qs = data;
 		else body = data;
 	}
-	const free = method === 'GET' && path === balancePath;
+	const mpp = mppPaths.has(path);
+	const free = mpp || (method === 'GET' && path === balancePath);
 	return {
 		method,
-		url: base + path,
+		url: (mpp ? 'https://' + host : base) + path,
 		...(qs && Object.keys(qs).length ? { qs } : {}),
 		...(body ? { body } : {}),
 		headers: free ? {} : { 'Idempotency-Key': crypto.randomUUID() },

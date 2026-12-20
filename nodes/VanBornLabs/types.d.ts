@@ -1,14 +1,19 @@
 export interface Field {
 	name: string;
-	type: 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array';
+	type?: 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array';
 	required: boolean;
-	description: string;
+	description?: string;
 	enum?: string[];
 	minLength?: number;
 	maxLength?: number;
 	pattern?: string;
+	minimum?: number;
+	maximum?: number;
+	minItems?: number;
 	maxItems?: number;
-	items?: { type: 'string'; minLength: number; maxLength: number };
+	items?: Record<string, unknown>;
+	[key: string]: unknown;
+	required: boolean;
 }
 
 export interface Endpoint {

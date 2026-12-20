@@ -1,0 +1,375 @@
+{
+  "name": "Multi-Endpoint Compliance Triage",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "23990ba9-ff12-5c66-adcd-281288526c56",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 5 * * *"
+            }
+          ]
+        }
+      },
+      "id": "550fabed-0147-5aa9-80e4-73125e0b6da9",
+      "name": "Scheduled run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Replace with the carriers and nonprofits you onboard. One item per counterparty.\nconst carriers = [{ usdot: '3436760', min_bipd_usd: 750000 }];\nconst nonprofits = ['01-0018922'];\nconst out = carriers.map(c => ({ json: { kind: 'carrier', label: 'USDOT ' + c.usdot, request: c } }));\nif (nonprofits.length) out.push({ json: { kind: 'nonprofit', label: nonprofits.length + ' EIN(s)', request: { eins: nonprofits } } });\nreturn out;\n"
+      },
+      "id": "96e65f8b-7db8-5330-ad42-8cce8a3dd4ab",
+      "name": "Counterparties",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "929ea04f-d347-53ef-9494-6293136eb6eb",
+              "leftValue": "={{ $json.kind === 'carrier' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d611f628-26fe-5c2d-8e76-99a2b8384de8",
+      "name": "Is carrier?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/logistics/us-carrier-vet",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-carrier-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "98c876c5-a20c-536b-8c36-8b2af253c6f2",
+      "name": "Vet motor carrier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        100
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanbornlabs.com/api/x402/v1/kyb/us/nonprofit-ein-verify",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'n8n-' + $execution.id + '-nonprofit-' + $itemIndex }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.request }}",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "c1e84e81-1d39-52ba-b419-491b9183104a",
+      "name": "Verify nonprofit EINs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item, idx) => {\n  const r = item.json; const raw = r.body ?? {}; const b = raw.data && typeof raw.data === 'object' ? { ...raw, ...raw.data } : raw;\n  const label = $('Is carrier?').all(0)[idx]?.json.label ?? 'carrier';\n  if (r.statusCode !== 200) return { json: { kind: 'carrier', label, ok: false, alert: true, statusCode: r.statusCode, verdict: 'error', summary: 'Carrier check failed with HTTP ' + r.statusCode, details: b } };\n  const verdict = b.verdict ?? b.data?.verdict ?? 'unknown';\n  return { json: { kind: 'carrier', label, ok: true, alert: verdict !== 'pass', verdict, legal_name: b.legal_name ?? null, reasons: b.reasons ?? [], summary: label + ' (' + (b.legal_name ?? 'unknown') + '): ' + verdict, details: b } };\n});\n"
+      },
+      "id": "325f40c8-ba90-5b41-8221-c7e33efda4d1",
+      "name": "Normalize carrier result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(item => {\n  const r = item.json; const raw = r.body ?? {}; const b = raw.data && typeof raw.data === 'object' ? { ...raw, ...raw.data } : raw;\n  if (r.statusCode !== 200) return { json: { kind: 'nonprofit', label: 'EIN batch', ok: false, alert: true, statusCode: r.statusCode, verdict: 'error', summary: 'Nonprofit check failed with HTTP ' + r.statusCode, details: b } };\n  const rows = Array.isArray(b.results) ? b.results : (Array.isArray(b.eins) ? b.eins : (Array.isArray(b.organizations) ? b.organizations : (Array.isArray(b.items) ? b.items : [])));\n  const st = x => x.exemption?.status ?? x.status;\n  const bad = rows.filter(x => !['exempt', 'reinstated'].includes(st(x)) || x.found === false || x.review_required === true);\n  const alert = rows.length === 0 || bad.length > 0;\n  return { json: { kind: 'nonprofit', label: 'EIN batch', ok: true, alert, verdict: alert ? 'review' : 'pass', checked: rows.length, needs_review: bad.map(x => ({ ein: x.ein, status: st(x) })), summary: alert ? bad.length + ' of ' + rows.length + ' EINs are not confirmed exempt.' : 'All ' + rows.length + ' EINs are confirmed exempt.', details: b } };\n});\n"
+      },
+      "id": "8d27d3bf-5c0b-5db5-a49f-bdfe4ef1e2ec",
+      "name": "Normalize nonprofit result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const rows = $input.all().map(i => i.json);\nconst attention = rows.filter(x => x.alert);\nconst lines = rows.map(x => '- [' + (x.alert ? 'ATTENTION' : 'OK') + '] ' + x.summary);\nreturn [{ json: { ok: rows.every(x => x.ok), alert: attention.length > 0, checked: rows.length, attention: attention.length, digest: 'Compliance triage: ' + attention.length + ' of ' + rows.length + ' checks need attention\\n' + lines.join('\\n'), checks: rows } }];\n"
+      },
+      "id": "763d9ea5-bb50-5675-8840-7c1cf5c175aa",
+      "name": "Compliance digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "id": "ad14eaa1-b098-5f9a-bed9-308c48fd9ca7",
+      "name": "Merge results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Multi-Endpoint Compliance Triage\nVets US motor carriers (FMCSA records: authority, insurance, out of service, revocations) and verifies US nonprofit EINs (IRS exempt status) in one run, then builds one digest.\n\n1. Edit **Counterparties**.\n2. Connect the Van Born Labs credential on both request nodes.\n3. Optional daily 05:00 UTC schedule.\n\n**Cost** $0.01 per carrier and $0.005 per nonprofit batch.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 400,
+        "width": 560
+      },
+      "id": "5967bf5e-6a5a-56e5-ba4e-bcc9def2acb4",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -460
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Counterparties",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled run": {
+      "main": [
+        [
+          {
+            "node": "Counterparties",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Counterparties": {
+      "main": [
+        [
+          {
+            "node": "Is carrier?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is carrier?": {
+      "main": [
+        [
+          {
+            "node": "Vet motor carrier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Verify nonprofit EINs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vet motor carrier": {
+      "main": [
+        [
+          {
+            "node": "Normalize carrier result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify nonprofit EINs": {
+      "main": [
+        [
+          {
+            "node": "Normalize nonprofit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize carrier result": {
+      "main": [
+        [
+          {
+            "node": "Merge results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize nonprofit result": {
+      "main": [
+        [
+          {
+            "node": "Merge results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge results": {
+      "main": [
+        [
+          {
+            "node": "Compliance digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

@@ -1,0 +1,348 @@
+{
+  "name": "Automated AI Agent x402/MPP Credit Top-Up Planner",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "37508dcb-68f6-5ee6-9eea-8ae1dcaae9a3",
+      "name": "Manual run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "00be62d7-e560-5b95-8855-51014d9cd34d",
+      "name": "Scheduled run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Alert when the prepaid balance drops below this amount (USD).\nconst threshold_usd = 2;\n// Preferred pack when a top-up is needed: starter, builder, growth, pro or scale. Leave empty to pick the smallest pack that restores the threshold.\nconst preferred_pack = 'builder';\nreturn [{ json: { threshold_usd, preferred_pack } }];\n"
+      },
+      "id": "adc39a8d-8318-5a6c-ac62-08f93e0bf3ad",
+      "name": "Top-up settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://vanbornlabs.com/api/x402/v1/credits/balance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "2617936d-9419-593b-8cfc-018924e476ba",
+      "name": "Get credit balance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Van Born Labs Header Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://vanbornlabs.com/api/mpp/v1/packs",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "ecff1c92-d100-5ea0-991d-6b4163d9b3ce",
+      "name": "List Stripe MPP credit packs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        200
+      ],
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://mpp.vanbornlabs.com/api/mpp/v1/health",
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "e27b78f5-fc33-54ab-a4c0-c7054076d3ee",
+      "name": "Check MPP service health",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        200
+      ],
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const settings = $('Top-up settings').first().json;\nconst bal = $('Get credit balance').first().json;\nconst packsResp = $('List Stripe MPP credit packs').first().json;\nconst health = $input.first().json;\nif (bal.statusCode !== 200) {\n  return [{ json: { ok: false, alert: true, statusCode: bal.statusCode, summary: 'Could not read the credit balance (HTTP ' + bal.statusCode + '). Check the Van Born Labs credential.' } }];\n}\nconst b = bal.body ?? {};\nconst micro = Number(b.balanceMicroUsd ?? b.balance_micro_usd ?? b.data?.balanceMicroUsd ?? NaN);\nconst balance_usd = Number.isFinite(micro) ? micro / 1e6 : Number(b.balanceUsd ?? b.balance_usd ?? NaN);\nif (!Number.isFinite(balance_usd)) {\n  return [{ json: { ok: false, alert: true, summary: 'Balance field not found in the response.', balance_response: b } }];\n}\nconst packs = Array.isArray(packsResp.body?.packs) ? packsResp.body.packs : [];\nif (packsResp.statusCode !== 200 || !packs.length || health.statusCode !== 200 || health.body?.ok !== true) {\n  return [{ json: { ok: false, alert: true, balance_usd: Number(balance_usd.toFixed(6)), summary: 'Balance read, but the Stripe MPP pack list (HTTP ' + packsResp.statusCode + ') or MPP health (HTTP ' + health.statusCode + ') is unavailable. Retry later.' } }];\n}\nconst low = balance_usd < Number(settings.threshold_usd);\nlet recommended = null;\nif (low && packs.length) {\n  recommended = packs.find(p => p.id === settings.preferred_pack) ?? [...packs].sort((a, c) => a.price_usd - c.price_usd).find(p => balance_usd + p.price_usd >= settings.threshold_usd) ?? packs[packs.length - 1];\n}\nreturn [{ json: {\n  ok: true,\n  alert: low,\n  balance_usd: Number(balance_usd.toFixed(6)),\n  threshold_usd: settings.threshold_usd,\n  mpp_mode: health.body?.mode ?? 'unknown',\n  available_packs: packs.map(p => ({ id: p.id, name: p.name, price_usd: p.price_usd, credit_usd: p.credit_micro_usd / 1e6 })),\n  recommended_pack: recommended ? { id: recommended.id, price_usd: recommended.price_usd } : null,\n  purchase: recommended ? { method: 'POST', url: 'https://vanbornlabs.com/api/mpp/v1/credits/purchase', body: { pack: recommended.id }, protocol: 'Stripe MPP. The first call returns HTTP 402 with a WWW-Authenticate: Payment challenge. Pay with a Stripe Shared Payment Token and retry with Authorization: Payment <credential>.' } : null,\n  summary: low ? 'Balance $' + balance_usd.toFixed(4) + ' is below $' + settings.threshold_usd + '. Recommended top-up: ' + (recommended ? recommended.name : 'none listed') + '.' : 'Balance $' + balance_usd.toFixed(4) + ' is above the $' + settings.threshold_usd + ' threshold. No top-up needed.'\n} }];\n"
+      },
+      "id": "499eb795-1694-5272-8151-412b57b3e10a",
+      "name": "Plan top-up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d74efcc9-9f0b-5c8d-ab89-d2e18ff29ef2",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a0a204fd-4d15-5c6c-b76a-76390e72f211",
+      "name": "Top-up needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'top_up' } }));\n"
+      },
+      "id": "b6b98ceb-337d-5bf5-82f3-d81796dce4c3",
+      "name": "Top-up instructions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, route: 'healthy' } }));\n"
+      },
+      "id": "7f1507b7-6c0f-52a4-9167-997186aea3a9",
+      "name": "Balance healthy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Automated AI Agent x402/MPP Credit Top-Up Planner\nReads your prepaid Van Born Labs credit balance (free), lists the Stripe MPP credit packs (free, also served at https://mpp.vanbornlabs.com/api/mpp/v1/packs) and checks MPP service health. When the balance is below your threshold it recommends a pack and outputs the exact MPP purchase request.\n\nThe workflow never pays by itself. Payment needs a Stripe Shared Payment Token from your own agent wallet.\n\n1. Set the threshold and preferred pack in **Top-up settings**.\n2. Connect the Van Born Labs credential on **Get credit balance**.\n3. Optional hourly schedule.\n\n**Credential** Create a Header Auth credential named `Authorization` with value `Bearer vblc_...` (your prepaid key from https://vanbornlabs.com/credits/) and select it on every Van Born Labs node. Never paste keys into nodes.",
+        "height": 420,
+        "width": 560
+      },
+      "id": "cf4227e0-aa27-597d-9424-6aa9416a0dc1",
+      "name": "Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -460
+      ]
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Top-up settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled run": {
+      "main": [
+        [
+          {
+            "node": "Top-up settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Top-up settings": {
+      "main": [
+        [
+          {
+            "node": "Get credit balance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get credit balance": {
+      "main": [
+        [
+          {
+            "node": "List Stripe MPP credit packs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Stripe MPP credit packs": {
+      "main": [
+        [
+          {
+            "node": "Check MPP service health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check MPP service health": {
+      "main": [
+        [
+          {
+            "node": "Plan top-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan top-up": {
+      "main": [
+        [
+          {
+            "node": "Top-up needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Top-up needed?": {
+      "main": [
+        [
+          {
+            "node": "Top-up instructions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balance healthy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

@@ -84,11 +84,11 @@ test('one password credential authenticates and tests on the free balance URL', 
 	assert.deepEqual(node.description.credentials, [{ name: credential.name, required: true }]);
 });
 
-test('all 44 operations are distinct, listed in n8n and have clean UI text', () => {
-	assert.equal(new Set(endpoints.map((e) => e.path)).size, 44);
+test('all 56 operations are distinct, listed in n8n and have clean UI text', () => {
+	assert.equal(new Set(endpoints.map((e) => e.path)).size, 56);
 	const selectors = node.description.properties.filter((p) => p.name === 'operation');
-	assert.equal(selectors.length, 9);
-	assert.equal(selectors.flatMap((p) => p.options).length, 45);
+	assert.equal(selectors.length, 13);
+	assert.equal(selectors.flatMap((p) => p.options).length, 57);
 	for (const e of endpoints) {
 		const selector = selectors.find((p) => p.displayOptions.show.resource.includes(e.resource));
 		assert.ok(selector.options.some((o) => o.value === e.id && o.name === e.label));
@@ -102,13 +102,64 @@ test('all 44 operations are distinct, listed in n8n and have clean UI text', () 
 	}
 });
 
+const patterned = {
+	series: 'CUUR0000SA0',
+	base_month: '2025-11',
+	reset_month: '2026-11',
+	accepted_on: '2026-12-03',
+	policy: 'hmrc_month_start',
+	auction_date: '2026-12-17',
+	issue_date: '2026-12-22',
+	maturity_date: '2027-01-19',
+	settlement_basis: 'primary_auction',
+	reference_week: '2026-12-16',
+	rule_date: '2026-12-17',
+	affiliate_basis: 'consolidated',
+	avg_receipts_usd: '32600000',
+	avg_employees: '168.25',
+	usdot: '3436760',
+	mc: 'MC123456',
+	previous_fingerprint: 'abcdef012345',
+	since: '2026-12-01',
+};
+const arrays = {
+	lines: [
+		{ line_id: 'L1', ndc11: '24385005452', pricing_unit: 'EA', units: '1000', net_cents: 33000 },
+	],
+	bids: [
+		{
+			bid_id: 'A',
+			naics: '541511',
+			solicitation_metric: 'receipts_usd',
+			solicitation_limit: 34000000,
+		},
+	],
+	allocations: [{ lot_id: 'A1', face_usd: 100000, booked_debit_cents: 9968000 }],
+	eins: ['01-0018922'],
+	addresses: [{ id: '1', line: '1600 Pennsylvania Ave NW' }],
+	ndc: ['0002-1433-80'],
+	rxcui: ['1234'],
+	therapeutic_categories: ['analgesics'],
+	generic_names: ['amoxicillin'],
+	statuses: ['current'],
+	change_types: ['new'],
+	transaction: { amount_minor: 1999, currency: 'USD', payee: 'acme', checkout_session_id: 'cs_1' },
+	acp: { allowance: { max_amount: 2000 } },
+};
+const arraysByPath = {
+	'/v1/customs/uk-hmrc-fx-reconcile': {
+		lines: [{ line_id: 'I1', kind: 'goods', currency: 'USD', amount: '13158.00' }],
+	},
+};
 function sample(name, spec) {
 	if (spec.enum) return spec.enum.at(-1);
+	if (name in patterned) return patterned[name];
+	if (name in arrays) return arrays[name];
 	if (spec.type === 'object') return { title: 'h1' };
 	if (spec.type === 'array') return ['stripe'];
 	if (name === 'max_chars') return 500;
 	if (name === 'http_status') return 503;
-	if (spec.type === 'integer') return name === 'port' ? 443 : 10;
+	if (spec.type === 'integer') return name === 'port' ? 443 : Math.max(10, spec.minimum ?? 10);
 	if (spec.type === 'number') return 0;
 	if (spec.type === 'boolean') return false;
 	if (name.endsWith('url')) return 'https://example.com/';
@@ -119,6 +170,7 @@ for (const e of endpoints) {
 	test(
 		e.method + ' ' + e.path + ' matches both snapshots, editor fields and wire format',
 		async () => {
+			if (e.path.startsWith('/api/mpp/')) return;
 			const full = '/api/x402' + e.path;
 			const live = paths[full][e.method.toLowerCase()];
 			const verified = curated[full][e.method];
@@ -131,8 +183,8 @@ for (const e of endpoints) {
 			const fields = body
 				? Object.entries(body.properties).map(([name, spec]) => ({
 						name,
-						required: body.required?.includes(name) ?? false,
 						...spec,
+						required: body.required?.includes(name) ?? false,
 					}))
 				: (live.parameters?.map(({ name, required, schema }) => ({ name, required, ...schema })) ??
 					[]);
@@ -150,10 +202,19 @@ for (const e of endpoints) {
 			const expected = {};
 			for (const spec of fields) {
 				assert.equal(editor.find((p) => p.name === spec.name).required, spec.required);
-				if (e.exclusive?.includes(spec.name) && spec.name !== 'text') continue;
-				const value = sample(spec.name, spec);
+				if (
+					e.exclusive?.includes(spec.name) &&
+					spec.name !==
+						(e.exclusive.includes('text')
+							? 'text'
+							: e.id === 'guard_payment_mandate_verify'
+								? 'acp'
+								: e.exclusive[0])
+				)
+					continue;
+				const value = arraysByPath[e.path]?.[spec.name] ?? sample(spec.name, spec);
 				expected[spec.name] = value;
-				(spec.required ? params : params.inputs)[spec.name] =
+				(spec.required && !e.exclusive?.includes(spec.name) ? params : params.inputs)[spec.name] =
 					typeof value === 'object' ? JSON.stringify(value) : value;
 			}
 			const calls = [];
@@ -424,4 +485,156 @@ test('numeric and collection bounds from the catalog apply before a paid request
 			request({ resource: 'Service Health & Ops', operation: 'service_health_batch', services }),
 		);
 	}
+});
+
+const cpiExample = {
+	series: 'CUUR0000SA0',
+	base_month: '2025-11',
+	reset_month: '2026-11',
+	base_cents: 1000000,
+	indexed_share_bps: 10000,
+	floor_bps: 0,
+	cap_bps: 300,
+	billed_cents: 1037000,
+	tolerance_cents: 1,
+};
+
+test('wave 3, wave 2 and MPP operations are first-class and priced at or above $0.005', () => {
+	const want = {
+		'/v1/contracts/us-cpi-escalation-audit': 'Contracts & Compliance',
+		'/v1/customs/uk-hmrc-fx-reconcile': 'Contracts & Compliance',
+		'/v1/treasury/us-bill-allocation-reconcile': 'Contracts & Compliance',
+		'/v1/procurement/us-nadac-invoice-variance': 'Procurement & Government',
+		'/v1/procurement/us-sba-size-triage': 'Procurement & Government',
+		'/v1/logistics/us-carrier-vet': 'Logistics, KYB & Health',
+		'/v1/kyb/us/nonprofit-ein-verify': 'Logistics, KYB & Health',
+		'/v1/health/medication-shortage-watch': 'Logistics, KYB & Health',
+		'/v1/geo/us-address-geocode-batch': 'Logistics, KYB & Health',
+		'/v1/guard/payment-mandate-verify': 'Agent Payments',
+	};
+	for (const [path, resource] of Object.entries(want)) {
+		const e = endpoints.find((x) => x.path === path);
+		assert.ok(e, path);
+		assert.equal(e.resource, resource);
+		assert.equal(e.method, 'POST');
+		assert.ok(Number(e.price) >= 0.005, path);
+	}
+	const packs = endpoints.find((x) => x.id === 'mpp_list_credit_packs');
+	assert.equal(packs.path, '/api/mpp/v1/packs');
+	assert.equal(packs.price, '0');
+	const resources = node.description.properties[0].options.map((o) => o.value);
+	for (const r of [
+		'Contracts & Compliance',
+		'Procurement & Government',
+		'Logistics, KYB & Health',
+		'Agent Payments',
+		'Credits',
+		'Utility',
+	])
+		assert.ok(resources.includes(r), r);
+});
+
+test('MPP pack and health reads go to the fixed host without a credit charge', async () => {
+	for (const operation of ['mpp_list_credit_packs', 'mpp_service_health']) {
+		const calls = [];
+		const rows = await execute([{ resource: 'Credits', operation }], [good], { calls });
+		assert.equal(rows[0].json.statusCode, 200);
+		const { options } = calls[0];
+		assert.equal(options.method, 'GET');
+		assert.equal(
+			options.url,
+			'https://vanbornlabs.com' + endpoints.find((e) => e.id === operation).path,
+		);
+		assert.equal(options.allowedDomains, 'vanbornlabs.com');
+		assert.equal(options.headers['Idempotency-Key'], undefined);
+		assert.equal(options.disableFollowRedirect, true);
+	}
+	assert.throws(() => validatePath('/api/mpp/v1/credits/purchase'));
+	assert.throws(() => validatePath('/api/mpp/v1/packs/../x'));
+	const utilityMpp = request({ ...utility, path: '/api/mpp/v1/packs' });
+	assert.equal(utilityMpp.url, 'https://vanbornlabs.com/api/mpp/v1/packs');
+});
+
+test('documented wave 3 examples pass validation and schema bounds are enforced', () => {
+	const cpi = {
+		resource: 'Contracts & Compliance',
+		operation: 'contracts_us_cpi_escalation_audit',
+	};
+	const built = request({ ...cpi, ...cpiExample });
+	assert.deepEqual(built.body, cpiExample);
+	assert.equal(built.url, base + '/v1/contracts/us-cpi-escalation-audit');
+	assert.throws(() => request({ ...cpi, ...cpiExample, series: 'bad-series' }));
+	assert.throws(() => request({ ...cpi, ...cpiExample, base_cents: 0 }));
+	assert.throws(() => request({ ...cpi, ...cpiExample, indexed_share_bps: 10001 }));
+	const hmrcBase = {
+		resource: 'Contracts & Compliance',
+		operation: 'customs_uk_hmrc_fx_reconcile',
+		accepted_on: '2026-12-03',
+		policy: 'hmrc_month_start',
+		declared_pence: 1121500,
+		tolerance_pence: 2,
+	};
+	const hmrc = request({
+		...hmrcBase,
+		lines: JSON.stringify([
+			{ line_id: 'I1', kind: 'goods', currency: 'USD', amount: '13158.00' },
+			{ line_id: 'F1', kind: 'freight', currency: 'EUR', amount: '1440.36' },
+		]),
+	});
+	assert.equal(hmrc.body.lines.length, 2);
+	assert.equal(hmrc.url, base + '/v1/customs/uk-hmrc-fx-reconcile');
+	assert.throws(() => request({ ...hmrcBase, lines: '[]' }));
+	const billsBase = {
+		resource: 'Contracts & Compliance',
+		operation: 'treasury_us_bill_allocation_reconcile',
+		auction_date: '2026-12-17',
+		term: '4-Week',
+		issue_date: '2026-12-22',
+		maturity_date: '2027-01-19',
+		settlement_basis: 'primary_auction',
+		tolerance_cents: 1,
+	};
+	const bills = request({
+		...billsBase,
+		allocations: [{ lot_id: 'A1', face_usd: 100000, booked_debit_cents: 9968000 }],
+	});
+	assert.equal(bills.body.term, '4-Week');
+	assert.throws(() => request({ ...billsBase, term: '5-Week', allocations: [] }));
+	assert.throws(() => request({ ...billsBase, allocations: [] }));
+});
+
+test('carrier vetting accepts exactly one of USDOT or MC from additional fields', () => {
+	const vet = { resource: 'Logistics, KYB & Health', operation: 'logistics_us_carrier_vet' };
+	assert.deepEqual(request({ ...vet, inputs: { usdot: '3436760', min_bipd_usd: 750000 } }).body, {
+		usdot: '3436760',
+		min_bipd_usd: 750000,
+	});
+	assert.deepEqual(request({ ...vet, inputs: { mc: 'MC123456' } }).body, { mc: 'MC123456' });
+	assert.throws(() => request({ ...vet, inputs: {} }));
+	assert.throws(() => request({ ...vet, inputs: { usdot: '3436760', mc: 'MC123456' } }));
+	const props = node.description.properties.filter((p) =>
+		p.displayOptions?.show?.operation?.includes('logistics_us_carrier_vet'),
+	);
+	assert.deepEqual(
+		props.map((p) => p.name),
+		['inputs'],
+	);
+});
+
+test('payment mandate verification sends protocol, transaction and one mandate object', () => {
+	const mandate = request({
+		resource: 'Agent Payments',
+		operation: 'guard_payment_mandate_verify',
+		protocol: 'acp_allowance',
+		transaction: {
+			amount_minor: 1999,
+			currency: 'USD',
+			payee: 'acme',
+			checkout_session_id: 'cs_1',
+		},
+		inputs: { acp: { allowance: { max_amount: 2000 } } },
+	});
+	assert.equal(mandate.body.protocol, 'acp_allowance');
+	assert.deepEqual(mandate.body.acp, { allowance: { max_amount: 2000 } });
+	assert.equal(mandate.body.transaction.amount_minor, 1999);
 });

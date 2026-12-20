@@ -118,4 +118,86 @@ for (const [resource, operations] of Object.entries(groups)) {
 		lines.push('\t' + source + ',');
 	}
 }
+
+const additions = {
+	'Contracts & Compliance': {
+		'contracts/us-cpi-escalation-audit': 'Audit Contract CPI Escalation',
+		'customs/uk-hmrc-fx-reconcile': 'Reconcile UK HMRC Customs FX',
+		'treasury/us-bill-allocation-reconcile': 'Reconcile US Treasury Bill Allocation',
+	},
+	'Procurement & Government': {
+		'procurement/us-nadac-invoice-variance': 'Audit Pharmacy NADAC Invoice Variance',
+		'procurement/us-sba-size-triage': 'Triage US SBA Size Standards',
+	},
+	'Logistics, KYB & Health': {
+		'logistics/us-carrier-vet': 'Vet US Motor Carrier',
+		'kyb/us/nonprofit-ein-verify': 'Verify US Nonprofit EIN',
+		'health/medication-shortage-watch': 'Watch US Medication Shortages',
+		'geo/us-address-geocode-batch': 'Geocode US Addresses in Batch',
+	},
+	'Agent Payments': {
+		'guard/payment-mandate-verify': 'Verify Agent Payment Mandate',
+	},
+};
+for (const [resource, operations] of Object.entries(additions)) {
+	for (const [suffix, label] of Object.entries(operations)) {
+		const path = '/v1/' + suffix;
+		const full = '/api/x402' + path;
+		const api = curated[full].POST;
+		const live = paths[full].post;
+		deepStrictEqual(api.parameters, live.parameters ?? []);
+		deepStrictEqual(api.requestBody, live.requestBody ?? null);
+		deepStrictEqual(api.operationId, live.operationId);
+		const price = live['x-payment-info']?.price;
+		ok(price?.currency === 'USD' && price.mode === 'fixed' && Number(price.amount) >= 0.005);
+		const schema = api.requestBody.content['application/json'].schema;
+		ok(!api.parameters.length);
+		const fields = Object.entries(schema.properties).map(([name, spec]) => ({
+			name,
+			...spec,
+			required: schema.required?.includes(name) ?? false,
+		}));
+		// Exclusive groups only apply when every oneOf branch names one required field.
+		const branches = schema.oneOf?.map((option) => option.required);
+		const exclusive =
+			branches?.every((required) => required?.length === 1) &&
+			branches.every((required) => schema.properties[required[0]])
+				? branches.map((required) => required[0])
+				: undefined;
+		const entry = {
+			resource,
+			label,
+			id: api.operationId,
+			method: 'POST',
+			path,
+			price: price.amount,
+			fields,
+			exclusive,
+		};
+		lines.push('\t' + JSON.stringify(entry).replace(/[\u2013\u2014]/g, '-') + ',');
+	}
+}
+
+// Stripe MPP credit packs are public, unauthenticated GET routes on the same host.
+const mpp = JSON.parse(await readFile('../mpp_openapi.json', 'utf8'));
+ok(mpp.paths['/api/mpp/v1/packs'].get.operationId === 'listCreditPacks');
+ok(mpp.paths['/api/mpp/v1/health'].get.operationId === 'getMppHealth');
+for (const [path, id, label] of [
+	['/api/mpp/v1/packs', 'mpp_list_credit_packs', 'List Stripe MPP Credit Packs'],
+	['/api/mpp/v1/health', 'mpp_service_health', 'Check Stripe MPP Service Health'],
+]) {
+	lines.push(
+		'\t' +
+			JSON.stringify({
+				resource: 'Credits',
+				label,
+				id,
+				method: 'GET',
+				path,
+				price: '0',
+				fields: [],
+			}) +
+			',',
+	);
+}
 await writeFile('nodes/VanBornLabs/endpoints.generated.ts', lines.join('\n') + '\n];\n');

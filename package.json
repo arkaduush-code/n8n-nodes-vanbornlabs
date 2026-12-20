@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-vanbornlabs",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"description": "Use Van Born Labs APIs in n8n with prepaid credits.",
 	"license": "MIT",
 	"author": {
